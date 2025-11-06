@@ -1,0 +1,163 @@
+npm install express bcryptjs jsonwebtoken mongoose dotenv cors
+import mongoose from "mongoose";
+
+const userSchema = new mongoose.Schema({
+  username: { type: String, required: true, unique: true },
+  password: { type: String, required: true },
+  role: { type: String, enum: ["Admin", "User", "Moderator"], default: "User" },
+});
+
+export default mongoose.model("User", userSchema);
+import express from "express";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import User from "../models/User.js";
+
+const router = express.Router();
+
+// REGISTER
+router.post("/register", async (req, res) => {
+  try {
+    const { username, password, role } = req.body;
+    const hashed = await bcrypt.hash(password, 10);
+    const user = await User.create({ username, password: hashed, role });
+    res.json({ message: "User registered", user });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// LOGIN
+router.post("/login", async (req, res) => {
+  const { username, password } = req.body;
+  const user = await User.findOne({ username });
+  if (!user) return res.status(404).json({ message: "User not found" });
+
+  const isMatch = await bcrypt.compare(password, user.password);
+  if (!isMatch) return res.status(400).json({ message: "Invalid credentials" });
+
+  const token = jwt.sign(
+    { id: user._id, role: user.role },
+    process.env.JWT_SECRET,
+    { expiresIn: "1d" }
+  );
+
+  res.json({ message: "Login successful", token });
+});
+
+export default router;
+import jwt from "jsonwebtoken";
+
+export const verifyToken = (req, res, next) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader) return res.status(401).json({ message: "No token provided" });
+
+  const token = authHeader.split(" ")[1];
+  jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
+    if (err) return res.status(403).json({ message: "Invalid token" });
+    req.user = user;
+    next();
+  });
+};
+
+export const authorizeRoles = (...roles) => {
+  return (req, res, next) => {
+    if (!roles.includes(req.user.role))
+      return res.status(403).json({ message: "Access denied" });
+    next();
+  };
+};
+
+import express from "express";
+import { verifyToken, authorizeRoles } from "../middleware/auth.js";
+
+const router = express.Router();
+
+router.get("/admin", verifyToken, authorizeRoles("Admin"), (req, res) => {
+  res.json({ message: "Welcome Admin" });
+});
+
+router.get("/moderator", verifyToken, authorizeRoles("Moderator", "Admin"), (req, res) => {
+  res.json({ message: "Hello Moderator or Admin" });
+});
+
+router.get("/user", verifyToken, authorizeRoles("User", "Moderator", "Admin"), (req, res) => {
+  res.json({ message: "Hello User" });
+});
+
+export default router;
+import express from "express";
+import mongoose from "mongoose";
+import dotenv from "dotenv";
+import cors from "cors";
+import authRoutes from "./routes/auth.js";
+import protectedRoutes from "./routes/protected.js";
+
+dotenv.config();
+const app = express();
+
+app.use(cors());
+app.use(express.json());
+
+app.use("/api/auth", authRoutes);
+app.use("/api", protectedRoutes);
+
+mongoose.connect(process.env.MONGO_URI)
+  .then(() => console.log("MongoDB connected"))
+  .catch(err => console.log(err));
+
+app.listen(5000, () => console.log("Server running on port 5000"));
+// login.js
+const handleLogin = async () => {
+  const res = await fetch("http://localhost:5000/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  const data = await res.json();
+  localStorage.setItem("token", data.token);
+};
+// ProtectedRoute.js
+import { Navigate } from "react-router-dom";
+import jwtDecode from "jwt-decode";
+
+export default function ProtectedRoute({ children, roles }) {
+  const token = localStorage.getItem("token");
+  if (!token) return <Navigate to="/login" />;
+
+  const decoded = jwtDecode(token);
+  if (!roles.includes(decoded.role)) return <Navigate to="/unauthorized" />;
+
+  return children;
+}
+// App.js
+import { BrowserRouter, Routes, Route } from "react-router-dom";
+import ProtectedRoute from "./ProtectedRoute";
+import AdminPage from "./pages/AdminPage";
+import UserPage from "./pages/UserPage";
+import ModeratorPage from "./pages/ModeratorPage";
+
+function App() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/admin" element={
+          <ProtectedRoute roles={["Admin"]}><AdminPage /></ProtectedRoute>
+        } />
+        <Route path="/moderator" element={
+          <ProtectedRoute roles={["Admin", "Moderator"]}><ModeratorPage /></ProtectedRoute>
+        } />
+        <Route path="/user" element={
+          <ProtectedRoute roles={["User", "Moderator", "Admin"]}><UserPage /></ProtectedRoute>
+        } />
+      </Routes>
+    </BrowserRouter>
+  );
+}
+
+export default App;
+
+
+
+
+
